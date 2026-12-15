@@ -1,0 +1,154 @@
+name: Build iOS TIPA & Remote Payloads
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Build configuration (Release or Debug)"
+        required: true
+        default: "Release"
+      package_tipa:
+        description: "Package output into .tipa archive"
+        required: true
+        default: "true"
+
+env:
+  PROJECT_ROOT: "src"
+  REMOTE_OUT_DIR: "src/build/remote"
+  ARTIFACTS_DIR: "dist"
+
+jobs:
+  validate-layout:
+    name: Validate Source Tree & Build Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify expected project structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_paths=(
+            "src/Makefile"
+            "src/control"
+            "src/App/main.mm"
+            "src/App/Info.plist"
+            "src/App/HUDMainApplication.mm"
+            "src/App/HUDMainWindow.mm"
+            "src/Core/KernelBridge.mm"
+            "src/Core/ProcessManager.mm"
+            "src/Core/ModuleScanner.mm"
+            "src/Core/RemoteInjector.mm"
+            "src/Core/Settings.mm"
+            "src/ESP/ESPRenderer.mm"
+            "src/UI/ModMenuController.mm"
+            "src/UI/ToggleRow.mm"
+            "src/Remote/remote_common.h"
+            "src/Remote/remote_silent.c"
+            "src/Remote/remote_playermodes.c"
+            "src/Remote/remote_ghost.c"
+            "src/Remote/remote_autofire.c"
+            "src/scripts/extract_section.py"
+            "src/scripts/make_tipa.sh"
+            "src/scripts/build_remote.sh"
+            "src/Resources/entitlements.plist"
+          )
+
+          missing=0
+          for p in "${required_paths[@]}"; do
+            if [ ! -e "$p" ]; then
+              echo "::error::Missing expected path: $p"
+              missing=$((missing + 1))
+            fi
+          done
+
+          if [ "$missing" -gt 0 ]; then
+            echo "Found $missing missing path(s)."
+            exit 1
+          fi
+          echo "All core project entries present."
+
+      - name: Normalize script permissions and line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          find src/scripts -type f \( -name "*.sh" -o -name "*.py" \) -exec chmod +x {} +
+          python3 - <<'PY'
+          from pathlib import Path
+
+          for path in Path("src/scripts").rglob("*"):
+              if path.is_file() and path.suffix in {".sh", ".py"}:
+                  data = path.read_bytes()
+                  if b"\r\n" in data:
+                      path.write_bytes(data.replace(b"\r\n", b"\n"))
+          PY
+
+  build-ios-artifact:
+    name: Build & Package TIPA
+    needs: validate-layout
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Normalize script permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          find src/scripts -type f \( -name "*.sh" -o -name "*.py" \) -exec chmod +x {} +
+
+      - name: Run remote build and section extraction pipeline
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$REMOTE_OUT_DIR" "$ARTIFACTS_DIR"
+          cd "$PROJECT_ROOT"
+
+          if [ -x "./scripts/build_remote.sh" ]; then
+            ./scripts/build_remote.sh
+          fi
+
+          for bin_name in silent autofire playermodes ghost; do
+            bin_path="build/remote/${bin_name}.bin"
+            if [ -f "$bin_path" ] && [ -x "./scripts/extract_section.py" ]; then
+              python3 ./scripts/extract_section.py "$bin_path" || true
+            fi
+          done
+
+      - name: Compile project with Makefile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_ROOT"
+          CONFIG="${{ inputs.configuration || 'Release' }}"
+          make clean || true
+          make CONFIG="$CONFIG" || make
+
+      - name: Package TIPA archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACKAGE_TIPA="${{ inputs.package_tipa || 'true' }}"
+          mkdir -p "$ARTIFACTS_DIR"
+          cd "$PROJECT_ROOT"
+
+          if [ "$PACKAGE_TIPA" = "true" ] && [ -x "./scripts/make_tipa.sh" ]; then
+            ./scripts/make_tipa.sh
+          fi
+
+          find . -maxdepth 4 \( -name "*.tipa" -o -name "*.ipa" -o -name "*.deb" -o -name "*.dylib" -o -name "*.bin" \) \
+            -exec cp -v -- {} "../$ARTIFACTS_DIR/" \; 2>/dev/null || true
+
+          ls -lh "../$ARTIFACTS_DIR"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wuiynlcheat-build-artifacts
+          path: dist/*
+          if-no-files-found: warn
