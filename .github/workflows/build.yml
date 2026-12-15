@@ -15,12 +15,11 @@ jobs:
       - name: Inspect project and scripts
         run: |
           ls -la
-          ls -la src src/scripts src/App src/Resources src/build/remote || true
-          chmod +x src/scripts/*.sh || true
+          ls -la scripts app Resources Remote core esp chucnang UI control 2>/dev/null || true
+          chmod +x scripts/*.sh 2>/dev/null || true
 
       - name: Build remote binaries and main target
         run: |
-          cd src
           if [ -f scripts/build_remote.sh ]; then
             ./scripts/build_remote.sh
           fi
@@ -28,13 +27,12 @@ jobs:
 
       - name: Package TIPA via make_tipa.sh or fallback zip
         run: |
-          cd src
           mkdir -p dist/Payload
           if [ -f scripts/make_tipa.sh ]; then
             ./scripts/make_tipa.sh || true
           fi
 
-          APP_BUNDLE=$(find . -maxdepth 4 -name "*.app" | head -n 1 || true)
+          APP_BUNDLE=$(find . -maxdepth 4 -name "*.app" ! -path "./dist/*" | head -n 1 || true)
           if [ -n "$APP_BUNDLE" ]; then
             cp -R "$APP_BUNDLE" dist/Payload/
             if [ -f Resources/entitlements.plist ]; then
@@ -43,16 +41,18 @@ jobs:
           fi
 
           TIPA_OUT=$(find . -maxdepth 4 -name "*.tipa" | head -n 1 || true)
-          if [ -z "$TIPA_OUT" ] && [ -n "$APP_BUNDLE" ]; then
-            cd dist && zip -r9 ../output.tipa Payload && cd ..
+          if [ -z "$TIPA_OUT" ] && [ -d "dist/Payload" ] && [ -n "$(ls -A dist/Payload 2>/dev/null)" ]; then
+            (cd dist && zip -r9 ../output.tipa Payload)
             TIPA_OUT="output.tipa"
           fi
 
-          test -n "$TIPA_OUT" && echo "BUILT_TIPA=$TIPA_OUT" >> "$GITHUB_ENV"
+          if [ -n "$TIPA_OUT" ]; then
+            echo "BUILT_TIPA=${TIPA_OUT#./}" >> "$GITHUB_ENV"
+          fi
 
       - name: Upload TIPA artifact
         if: env.BUILT_TIPA != ''
         uses: actions/upload-artifact@v4
         with:
           name: wuiynlcheat-tipa
-          path: src/${{ env.BUILT_TIPA }}
+          path: ${{ env.BUILT_TIPA }}
